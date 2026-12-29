@@ -1,9 +1,15 @@
 #include "Results.hpp"
 
 #include <algorithm>
-#include <cmath>
+#include <asp/fs/Path.hpp>
+#include <asp/fs/std.hpp>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <system_error>
+#include <Geode/utils/file.hpp>
 
 using namespace geode::prelude;
 
@@ -17,9 +23,15 @@ std::vector<int> parseBucketStarts(
 
     for (char c : text + ",") {
         if (c >= '0' && c <= '9') {
-            cur = (cur < 0 ? 0 : cur * 10) + (c - '0');
+            if (cur < 0) {
+                cur = 0;
+            }
+
+            if (cur < 100000) {
+                cur = cur * 10 + (c - '0');
+            }
         }
-        else if (cur >= 0) {
+        else {
             if (cur >= 1 && cur < 100000) {
                 out.push_back(cur);
             }
@@ -55,7 +67,7 @@ std::vector<Bucket> makeBuckets(
         {70, 225, 215},
         {150, 130, 255},
         {255, 140, 200},
-        {190, 255, 110},
+        {190, 255, 110}
     };
 
     constexpr size_t kPalette =
@@ -84,7 +96,10 @@ std::vector<Bucket> makeBuckets(
         Bucket b;
 
         b.lo = starts[i];
-        b.color = palette[std::min(i, kPalette - 1)];
+
+        b.color = palette[
+            std::min(i, kPalette - 1)
+        ];
 
         out.push_back(b);
     }
@@ -108,6 +123,7 @@ std::vector<Bucket> makeBuckets(
 
     top.lo = cap;
     top.hi = 1e18;
+
     top.label = fmt::format(
         "{}+",
         static_cast<int>(cap)
@@ -130,7 +146,9 @@ int bucketOf(
     }
 
     if (capped) {
-        return static_cast<int>(buckets.size()) - 1;
+        return static_cast<int>(
+            buckets.size()
+        ) - 1;
     }
 
     double f = std::max(
@@ -139,12 +157,17 @@ int bucketOf(
     );
 
     for (size_t i = 0; i < buckets.size(); i++) {
-        if (f >= buckets[i].lo && f < buckets[i].hi) {
+        if (
+            f >= buckets[i].lo &&
+            f < buckets[i].hi
+        ) {
             return static_cast<int>(i);
         }
     }
 
-    return static_cast<int>(buckets.size()) - 1;
+    return static_cast<int>(
+        buckets.size()
+    ) - 1;
 }
 
 cocos2d::ccColor3B subFrameColor() {
@@ -185,7 +208,9 @@ std::string windowText(
 
     return fmt::format(
         "{}",
-        static_cast<int>(std::floor(f + 1e-9))
+        static_cast<int>(
+            std::floor(f + 1e-9)
+        )
     );
 }
 
@@ -194,7 +219,10 @@ std::string levelKeyFor(
     std::string const& levelName
 ) {
     if (levelID > 0) {
-        return fmt::format("id_{}", levelID);
+        return fmt::format(
+            "id_{}",
+            levelID
+        );
     }
 
     std::string safe;
@@ -298,7 +326,7 @@ bool saveResults(
         {"maxTicks", r.maxTicks},
         {"offset", r.offset},
         {"endDetected", r.endDetected},
-        {"events", ev},
+        {"events", ev}
     });
 
     auto directory =
@@ -306,19 +334,30 @@ bool saveResults(
 
     auto path = resultsPath(r.levelKey);
 
-    if (auto res = file::createDirectoryAll(directory);
-        res.isErr()) {
+    if (
+        auto res = file::createDirectoryAll(directory);
+        res.isErr()
+    ) {
+        err = fmt::format(
+            "{}",
+            res.unwrapErr()
+        );
 
-        err = fmt::format("{}", res.unwrapErr());
         return false;
     }
 
-    if (auto res = file::writeStringSafe(
+    if (
+        auto res = file::writeStringSafe(
             path,
             root.dump(0)
-        ); res.isErr()) {
+        );
+        res.isErr()
+    ) {
+        err = fmt::format(
+            "{}",
+            res.unwrapErr()
+        );
 
-        err = fmt::format("{}", res.unwrapErr());
         return false;
     }
 
@@ -336,7 +375,9 @@ std::optional<LevelResults> loadResults(
         return std::nullopt;
     }
 
-    auto parsed = matjson::parse(text.unwrap());
+    auto parsed = matjson::parse(
+        text.unwrap()
+    );
 
     if (parsed.isErr()) {
         return std::nullopt;
@@ -375,10 +416,11 @@ std::optional<LevelResults> loadResults(
         root["version"].asInt().unwrapOr(1)
     );
 
-    if (!(r.tps > 0) ||
+    if (
+        !(r.tps > 0) ||
         !(r.fps > 0) ||
-        r.maxTicks <= 0) {
-
+        r.maxTicks <= 0
+    ) {
         return std::nullopt;
     }
 
@@ -395,7 +437,8 @@ std::optional<LevelResults> loadResults(
 
         EventResult e;
 
-        e.frame = a[0].asInt().unwrapOr(0);
+        e.frame =
+            a[0].asInt().unwrapOr(0);
 
         e.button = static_cast<uint8_t>(
             a[1].asInt().unwrapOr(1)
@@ -464,11 +507,18 @@ bool deleteResults(
 ) {
     auto path = resultsPath(levelKey);
 
-    if (!path.exists()) {
+    auto native = path.toStdPath();
+
+    if (native.isErr()) {
         return false;
     }
 
-    return asp::fs::remove(path).isOk();
+    std::error_code ec;
+
+    return std::filesystem::remove(
+        native.unwrap(),
+        ec
+    );
 }
 
 } // namespace fi
