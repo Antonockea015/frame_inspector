@@ -22,6 +22,14 @@ void Engine::begin(Macro const& macro, ScanConfig const& cfg) {
     if (!(m_cfg.fps > 0)) m_cfg.fps = 60;
     if (!(m_cfg.maxFrames > 0)) m_cfg.maxFrames = 16;
     if (m_cfg.offsets.empty()) m_cfg.offsets = {0};
+    // Keep the five normal probes first. Only expand the standard list
+    // for a 240 TPS replay. Custom offset lists stay exactly as supplied.
+    if (m_cfg.tps == 240 && m_cfg.offsets == std::vector<int>{0, 1, -1, 2, -2}) {
+        for (int delta = 3; delta <= 8; ++delta) {
+            m_cfg.offsets.push_back(delta);
+            m_cfg.offsets.push_back(-delta);
+        }
+    }
     m_maxTicks = std::max(1, static_cast<int>(std::ceil(m_cfg.maxFrames * m_cfg.tps / m_cfg.fps - 1e-9)));
 
     m_phase = m_macro.inputs.empty() ? Phase::Failed : Phase::Reference;
@@ -176,8 +184,8 @@ bool Engine::restoreFor(Backend& b, bool fromStart) {
 void Engine::startReference(Backend& b) {
     if (m_offsetTry >= m_cfg.offsets.size()) {
         m_phase = Phase::Failed;
-        m_error = "The macro doesn't beat this level when replayed here. " + m_refFailInfo +
-                  " Check the TPS matches the macro and that it was recorded on this exact level (and with no practice deaths).";
+        m_error = "FI replay: " + std::to_string(m_offsetTry) +
+                  " offsets failed. " + m_refFailInfo;
         return;
     }
     m_offset = m_cfg.offsets[m_offsetTry];
@@ -306,11 +314,28 @@ void Engine::finishRun(Backend& b, Outcome o) {
 
     int64_t p = b.progress();
     if (o == Outcome::Dead) {
-        char buf[160];
-        double pct = m_lastInputFrame > 0 ? 100.0 * static_cast<double>(p) / static_cast<double>(m_lastInputFrame + m_offset) : 0;
-        std::snprintf(buf, sizeof(buf), "(Best try: offset %+d died at tick %lld, about %.0f%% through the macro.)",
-                      m_offset, static_cast<long long>(p), pct);
-        if (m_refFailInfo.empty() || m_offset == 0) m_refFailInfo = buf;
+        // m_endProgress is unused until a reference has succeeded. During
+        // attempts it stores the furthest observed death tick, not offset 0.
+        const auto furthest = std::max({p, m_lastProgress, static_cast<int64_t>(m_ref.size()) - 1});
+        if (m_refFailInfo.empty() || furthest > m_endProgress) {
+            m_endProgress = furthest;
+            const auto sent = std::min(m_cursor, m_active.size());
+            const auto last = sent ? std::to_string(m_active[sent - 1].frame) : "none";
+            const auto next = sent < m_active.size() ? std::to_string(m_active[sent].frame) : "none";
+            char buf[320];
+            std::snprintf(buf, sizeof(buf),
+                "Best %+d at tick %lld. Sent %zu/%zu. Last %s, next %s. "
+                "Command %lld, game time %.3fs.",
+                m_offset, static_cast<long long>(furthest), sent, m_active.size(),
+                last.c_str(), next.c_str(), static_cast<long long>(m_lastProgress),
+                static_cast<double>(b.sample().time));
+            m_refFailInfo = buf;
+        }
+        if (m_lastProgress == 0 && p > m_base.front().frame + 2 && m_cursor == 0) {
+            m_phase = Phase::Failed;
+            m_error = "FI replay: no input callbacks during the run. " + m_refFailInfo;
+            return;
+        }
         m_offsetTry++;
         return;  // next pump tries the next offset
     }
