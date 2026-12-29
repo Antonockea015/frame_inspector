@@ -1,3 +1,4 @@
+#include <asp/fs/Path.hpp>
 #include "Overlay.hpp"
 
 #include <algorithm>
@@ -180,14 +181,12 @@ void FIOverlay::rebuild() {
 void FIOverlay::ding(Ev const& e) {
     if (!Mod::get()->getSettingValue<bool>("ding")) return;
     if (e.bucket < 0 || e.frames > Mod::get()->getSettingValue<double>("ding-max-frames") + 1e-9) return;
-    auto custom = Mod::get()->getSettingValue<std::filesystem::path>("ding-file");
-    std::error_code ec;
-    std::string path;
-    if (!custom.empty() && std::filesystem::exists(custom, ec)) path = geode::utils::string::pathToString(custom);
-    else {
+    auto custom = Mod::get()->getSettingValue<asp::fs::Path>("ding-file");
+    std::string path(custom.string());
+    if (path.empty() || !custom.exists()) {
         auto file = Mod::get()->getResourcesDir() / (e.down ? "ding.ogg" : "ding-release.ogg");
-        path = std::filesystem::exists(file, ec) ? geode::utils::string::pathToString(file)
-                                                 : std::string(e.down ? "ding.ogg"_spr : "ding-release.ogg"_spr);
+        path = file.exists() ? std::string(file.string())
+                             : std::string(e.down ? "ding.ogg"_spr : "ding-release.ogg"_spr);
     }
     if (auto fmod = FMODAudioEngine::get()) fmod->playEffect(path);
     log::debug("Frame Inspector: ding {}", path);

@@ -1,3 +1,5 @@
+#include <asp/fs/Path.hpp>
+#include <asp/fs/std.hpp>
 #include "Popup.hpp"
 
 #include <algorithm>
@@ -223,9 +225,11 @@ void FIPopup::onLoadMacro(CCObject*) {
     file::FilePickOptions opts;
     opts.filters.push_back({"Macros", {"*.gdr", "*.gdr2", "*.json", "*.zbf", "*.re3", "*.slc", "*.txt", "*.xd"}});
     auto last = Mod::get()->getSavedValue<std::string>("last-macro-dir", "");
-    std::error_code ec;
-    if (!last.empty() && std::filesystem::exists(last, ec)) opts.defaultPath = std::filesystem::path(last);
-    else opts.defaultPath = dirs::getGameDir();
+    opts.defaultPath = dirs::getGameDir();
+    if (!last.empty()) {
+        asp::fs::Path dir(last);
+        if (dir.exists()) opts.defaultPath = dir;
+    }
 
     m_pick.spawn(file::pick(file::PickMode::OpenFile, opts), [this](file::PickResult res) {
         if (res.isErr()) {
@@ -234,7 +238,13 @@ void FIPopup::onLoadMacro(CCObject*) {
         }
         auto picked = std::move(res).unwrap();
         if (!picked) return;  // cancelled
-        auto loaded = loadMacroFile(*picked);
+        auto native = picked->toStdPath();
+        if (native.isErr()) {
+            FLAlertLayer::create("Frame Inspector", "Cannot convert the macro path.", "OK")->show();
+            return;
+        }
+        auto macroPath = std::move(native).unwrap();
+        auto loaded = loadMacroFile(macroPath);
         if (!loaded.ok) {
             FLAlertLayer::create("Frame Inspector", loaded.error, "OK")->show();
             return;
@@ -242,7 +252,8 @@ void FIPopup::onLoadMacro(CCObject*) {
         auto& sc = ScanController::get();
         sc.macro = std::move(loaded.macro);
         sc.macroPath = picked->string();
-        Mod::get()->setSavedValue<std::string>("last-macro-dir", picked->parent_path().string());
+        auto parent = asp::fs::Path::fromStdPath(macroPath.parent_path());
+        Mod::get()->setSavedValue<std::string>("last-macro-dir", std::string(parent.string()));
         // use the TPS stored in the macro
         m_tps->setString(fmtNum(sc.macro->tps));
         Mod::get()->setSavedValue<double>("tps", sc.macro->tps);
