@@ -1,6 +1,8 @@
 #include "Scan.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <Geode/binding/LevelSettingsObject.hpp>
 
 #include <Geode/binding/CheckpointObject.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
@@ -222,6 +224,27 @@ void GeodeBackend::releaseAllInputs() {
 // Controller
 // ============================================================
 
+namespace {
+// Some single-player Eclipse replays put all real presses on the second
+// track and only reset releases on the first. Keep both tracks intact
+// for two-player levels and never modify the original replay on disk.
+bool normalizeEclipseTrack(Macro& m, bool singlePlayer) {
+    if (!singlePlayer || m.platformer || m.bot != "EclipseBot" ||
+        m.format.rfind("GDR2", 0) != 0) return false;
+    bool p2Press = false;
+    for (auto const& input : m.inputs) {
+        if (!input.down) continue;
+        if (!input.player2) return false;
+        p2Press = true;
+    }
+    if (!p2Press) return false;
+    m.inputs.erase(std::remove_if(m.inputs.begin(), m.inputs.end(),
+        [](Input const& input) { return !input.player2; }), m.inputs.end());
+    for (auto& input : m.inputs) input.player2 = false;
+    return true;
+}
+} // namespace
+
 ScanController& ScanController::get() {
     static ScanController inst;
 
@@ -388,7 +411,12 @@ bool ScanController::start(
 
     saveStats();
 
-    m_engine.begin(*macro, cfg);
+    auto playback = *macro;
+    if (normalizeEclipseTrack(playback, pl->m_levelSettings && !pl->m_levelSettings->m_twoPlayerMode)) {
+        log::info("Frame Inspector: single-player Eclipse P2 to P1, {} inputs kept from {}",
+                  playback.inputs.size(), macro->inputs.size());
+    }
+    m_engine.begin(playback, cfg);
 
     if (!m_engine.active()) {
         err = m_engine.error();
@@ -436,7 +464,7 @@ bool ScanController::start(
         "({} inputs) at {} TPS / {} FPS, "
         "max {} frames",
         macro->name,
-        macro->inputs.size(),
+        playback.inputs.size(),
         cfg.tps,
         cfg.fps,
         cfg.maxFrames
@@ -601,8 +629,18 @@ void ScanController::runFrame(
     auto t0 =
         std::chrono::steady_clock::now();
 
+    // Give GD a render frame to finish a reset if its clock is still
+    // stopped. Do not burn through the reference timeout in one frame.
+    int idleTicks = 0;
     while (m_engine.active()) {
+        auto before = m_backend.progress();
+        auto ticks = m_engine.ticksSimulated();
         m_engine.pump(m_backend);
+        if (m_engine.ticksSimulated() != ticks && m_backend.progress() == before) {
+            if (++idleTicks >= 32) break;
+        } else {
+            idleTicks = 0;
+        }
 
         auto ms =
             std::chrono::duration<double, std::milli>(
@@ -716,6 +754,7 @@ void ScanController::finish() {
     else if (
         m_engine.phase() == Engine::Phase::Failed
     ) {
+        log::warn("Frame Inspector: scan failed: {}", m_engine.error());
         FLAlertLayer::create(
             "Frame Inspector",
             m_engine.error(),
