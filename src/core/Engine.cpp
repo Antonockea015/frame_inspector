@@ -29,6 +29,8 @@ void Engine::begin(Macro const& macro, ScanConfig const& cfg) {
     m_offsetTry = 0;
     m_offset = 0;
     m_ref.clear();
+    m_endProgress = 0;
+    m_endDetected = false;
     m_events.clear();
     m_ev = 0;
     m_step = Step::Prepare;
@@ -266,6 +268,15 @@ void Engine::pump(Backend& b) {
     m_ticks++;
     m_run.ticks++;
     int64_t p = b.progress();
+    // A finish hook may reset the live counter before we can read it.
+    // In that case the sample belongs to the reset, not to the start.
+    const bool complete = b.isComplete();
+    if (complete && !b.isDead() && p < m_lastProgress) {
+        if (m_run.kind != RunKind::Reference &&
+            m_lastProgress + static_cast<int64_t>(m_cfg.tps) < m_endProgress)
+            return finishRun(b, Outcome::Mismatch);
+        return finishRun(b, Outcome::Complete);
+    }
     TickSample s = b.sample();
     s.valid = true;
 
@@ -275,7 +286,7 @@ void Engine::pump(Backend& b) {
     }
     if (b.isDead()) return finishRun(b, Outcome::Dead);
     if ((m_run.compare || p <= m_run.compareUntil) && !matchesRef(p, s)) return finishRun(b, Outcome::Mismatch);
-    if (b.isComplete()) {
+    if (complete) {
         // finishing clearly earlier than the reference run did means the game state is off: don't trust it
         if (m_run.kind != RunKind::Reference && p + static_cast<int64_t>(m_cfg.tps) < m_endProgress)
             return finishRun(b, Outcome::Mismatch);
@@ -304,7 +315,10 @@ void Engine::finishRun(Backend& b, Outcome o) {
         return;  // next pump tries the next offset
     }
     if (o == Outcome::Complete) {
-        m_endProgress = p;
+        // Only use ticks actually seen in the reference run. Do not invent
+        // a finish time from the macro's duration or the last input.
+        const auto sampled = static_cast<int64_t>(m_ref.size()) - 1;
+        m_endProgress = std::max({p, m_lastProgress, sampled});
         m_endDetected = true;
     } else {
         // never saw the level end; the macro finished and the player is still alive
@@ -312,6 +326,23 @@ void Engine::finishRun(Backend& b, Outcome o) {
         m_endDetected = false;
     }
     buildEvents();
+    // A completed replay with no measured inputs used to overwrite a good
+    // scan with "Scanned 0 inputs". Keep prior results on a failed scan.
+    if (m_events.empty() || m_cursor == 0 ||
+        m_events.back().inputIndex >= m_cursor ||
+        (o == Outcome::Timeout && m_cursor < m_base.size())) {
+        char buf[360];
+        std::snprintf(buf, sizeof(buf),
+            "No valid reference (%s). Tick %lld, end %lld, command %lld, first input %lld, "
+            "sent %zu/%zu, eligible %zu. Check playback is off and the correct level is open.",
+            m_endDetected ? "finish" : "timeout",
+            static_cast<long long>(p), static_cast<long long>(m_endProgress),
+            static_cast<long long>(m_lastProgress), static_cast<long long>(m_base.front().frame),
+            m_cursor, m_base.size(), m_events.size());
+        m_error = buf;
+        m_phase = Phase::Failed;
+        return;
+    }
     m_phase = Phase::Events;
     m_ev = 0;
     m_step = Step::Prepare;
